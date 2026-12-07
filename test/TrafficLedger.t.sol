@@ -11,27 +11,132 @@ contract TrafficLedgerTest is Test {
   address spain;
 
   function setUp() public {
-    tl = new TrafficLedger();
-    
     italy = makeAddr("italy");
     germany = makeAddr("germany");
     spain = makeAddr("spain");
 
-    tl.registerState(italy, "IT");
-    tl.registerState(germany, "DE");
-    tl.registerState(spain, "ES");
+    address[] memory nodes = new address[](3);
+    nodes[0] = italy;
+    nodes[1] = germany;
+    nodes[2] = spain;
+
+    bytes2[] memory countries = new bytes2[](3);
+    countries[0] = "IT";
+    countries[1] = "DE";
+    countries[2] = "ES";
+
+    tl = new TrafficLedger(nodes, countries);
   }
 
-  function test_adminCanRegister() public {
-    tl.registerState(italy, "IT");
+  // ---------- Membership governance ----------
+
+  function test_foundingMembersRegistered() public view {
     assertEq(tl.countryOf(italy), bytes2("IT"));
+    assertEq(tl.countryOf(germany), bytes2("DE"));
+    assertEq(tl.countryOf(spain), bytes2("ES"));
+    assertEq(tl.memberCount(), 3);
   }
 
-  function test_strangerCannotRegister() public {
-    address faulty = makeAddr("faulty");
-    vm.prank(faulty);
-    vm.expectRevert("only admin");
-    tl.registerState(faulty, "FR");
+  function test_constructorRejectsMismatchedArrays() public {
+    address[] memory nodes = new address[](2);
+    bytes2[] memory countries = new bytes2[](1);
+    vm.expectRevert("nodes and country codes are not the same length");
+    new TrafficLedger(nodes, countries);
+  }
+
+  function test_nonMemberCannotPropose() public {
+    address stranger = makeAddr("stranger");
+    vm.prank(stranger);
+    vm.expectRevert("not a member state");
+    tl.proposeMember(stranger, "FR");
+  }
+
+  function test_proposerAloneIsNotMajority() public {
+    address france = makeAddr("france");
+    vm.prank(italy);
+    tl.proposeMember(france, "FR");
+
+    assertEq(tl.countryOf(france), bytes2(0));   // 1 of 3 votes: not enough
+    assertEq(tl.memberCount(), 3);
+  }
+
+  function test_majorityAddsMember() public {
+    address france = makeAddr("france");
+    vm.prank(italy);
+    uint256 pid = tl.proposeMember(france, "FR");
+
+    vm.prank(germany);
+    tl.vote(pid);                                // 2 of 3 votes: majority
+
+    assertEq(tl.countryOf(france), bytes2("FR"));
+    assertEq(tl.memberCount(), 4);
+  }
+
+  function test_cannotVoteTwice() public {
+    address france = makeAddr("france");
+    vm.prank(italy);
+    uint256 pid = tl.proposeMember(france, "FR");
+
+    vm.prank(italy);
+    vm.expectRevert("already voted");
+    tl.vote(pid);
+  }
+
+  function test_cannotVoteOnExecutedProposal() public {
+    address france = makeAddr("france");
+    vm.prank(italy);
+    uint256 pid = tl.proposeMember(france, "FR");
+    vm.prank(germany);
+    tl.vote(pid);
+
+    vm.prank(spain);
+    vm.expectRevert("already executed");
+    tl.vote(pid);
+  }
+
+  function test_cannotProposeExistingMember() public {
+    vm.prank(italy);
+    vm.expectRevert("already a member");
+    tl.proposeMember(germany, "FR");
+  }
+
+  function test_cannotVoteOnNonexistentProposal() public {
+    vm.prank(italy);
+    vm.expectRevert("proposal does not exist");
+    tl.vote(42);
+  }
+
+  function test_newMemberCanCreateCases() public {
+    address france = makeAddr("france");
+    vm.prank(italy);
+    uint256 pid = tl.proposeMember(france, "FR");
+    vm.prank(germany);
+    tl.vote(pid);
+
+    vm.prank(france);
+    uint256 id = tl.createCase("DE", keccak256("F-123"), 1, 1700000000);
+    (bytes2 offence,,,,,,,,) = tl.cases(id);
+    assertEq(offence, bytes2("FR"));
+  }
+
+  function test_majorityGrowsWithMembers() public {
+    // France joins → 4 members → now 3 votes needed
+    address france = makeAddr("france");
+    vm.prank(italy);
+    uint256 pid = tl.proposeMember(france, "FR");
+    vm.prank(germany);
+    tl.vote(pid);
+
+    address austria = makeAddr("austria");
+    vm.prank(italy);
+    uint256 pid2 = tl.proposeMember(austria, "AT");
+    vm.prank(germany);
+    tl.vote(pid2);
+    assertEq(tl.countryOf(austria), bytes2(0));  // 2 of 4: not enough
+
+    vm.prank(france);
+    tl.vote(pid2);
+    assertEq(tl.countryOf(austria), bytes2("AT")); // 3 of 4: majority
   }
 
   function test_memberCanCreateCase() public {

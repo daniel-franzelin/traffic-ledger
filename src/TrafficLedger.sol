@@ -2,10 +2,13 @@
 pragma solidity ^0.8.13;
 
 contract TrafficLedger {
-  address public admin;
+  uint256 public memberCount;
   mapping(address => bytes2) public countryOf;
   mapping(uint256 => Case) public cases;
+  mapping(uint256 => Proposal) public proposals;
+  mapping(uint256 => mapping(address => bool)) public hasVoted;
   uint256 public nextId;
+  uint256 public nextProposalId;
 
   enum Status {
     Created,
@@ -30,6 +33,15 @@ contract TrafficLedger {
     Status status;
   }
 
+  struct Proposal {
+    address node;
+    bytes2 country;
+    uint256 votes;
+    bool executed;
+  }
+
+  event MemberProposed(uint256 indexed proposalId, address node, bytes2 country, address porposer);
+  event Voted(uint256 indexed proposalId, address voter);
   event StateRegistered(address node, bytes2 country);
   event CaseCreated(uint256 indexed id, bytes2 offenceState, bytes2 registrationState, uint16 category);
   event KeeperNotified(uint256 indexed id, uint64 deadline);
@@ -41,6 +53,10 @@ contract TrafficLedger {
   event ContestResolved(uint256 indexed id, bool upheld);
   event CasePaid(uint256 indexed id);
 
+  modifier onlyMember() {
+    require(countryOf[msg.sender] != bytes2(0), "not a member state");
+    _;
+  }
 
   modifier caseExists(uint256 id) {
     require(id < nextId, "case does not exist");
@@ -68,19 +84,62 @@ contract TrafficLedger {
   }
 
   
-  constructor() {
-    admin = msg.sender;
+  constructor(address[] memory nodes, bytes2[] memory countries) {
+    require(nodes.length == countries.length, "nodes and country codes are not the same length");
+    for (uint256 index = 0; index < nodes.length; index++) {
+      _addMember(nodes[index], countries[index]);
+    }
   }
 
-  function registerState(address node, bytes2 country) external {
-    require(msg.sender == admin, "only admin");
+  function _addMember(address node, bytes2 country) internal {
+    require(country != bytes2(0), "invalid country");
+    require(countryOf[node] == bytes2(0), "already a member");
     countryOf[node] = country;
+    memberCount++;
     emit StateRegistered(node, country);
   }
 
-  function createCase(bytes2 registrationState, bytes32 plateHash, uint16 category, uint64 offenceTime) external returns (uint256 id) {
+  function proposeMember(address node, bytes2 country) external onlyMember returns (uint256 proposalId) {
+    // 1. prüfen: country != 0 und node ist noch kein Mitglied
+    //    (sonst entstehen Anträge, die nie ausgeführt werden können)
+    require(country != bytes2(0), "invalid country");
+    require(countryOf[node] == bytes2(0), "already a member");
+    // 2. proposalId = nextProposalId++
+    proposalId = nextProposalId++;
+    // 3. Antrag in proposals[proposalId] speichern (votes = 0, executed = false)
+    proposals[proposalId] = Proposal({ node: node, country: country, votes: 0, executed: false });
+    // 4. emit MemberProposed(proposalId, node, country, msg.sender)
+    emit MemberProposed(proposalId, node, country, msg.sender);
+    // 5. _vote(proposalId)   ← Vorschlagender stimmt automatisch zu
+    _vote(proposalId);
+  }
+
+  function vote(uint256 proposalId) external onlyMember {
+    // 1. require: Antrag existiert (proposalId < nextProposalId)
+    require(proposalId < nextProposalId, "proposal does not exist");
+    // 2. _vote(proposalId)
+    _vote(proposalId);
+  }
+
+  function _vote(uint256 proposalId) internal {
+    Proposal storage p = proposals[proposalId];
+    // 1. require: !p.executed                          → "already executed"
+    require(!p.executed, "already executed");
+    // 2. require: !hasVoted[proposalId][msg.sender]    → "already voted"
+    require(!hasVoted[proposalId][msg.sender], "already voted");
+    // 3. hasVoted[proposalId][msg.sender] = true; p.votes++
+    hasVoted[proposalId][msg.sender] = true; p.votes++;
+    // 4. emit Voted(proposalId, msg.sender)
+    emit Voted(proposalId, msg.sender);
+    // 5. wenn Mehrheit: p.executed = true; _addMember(p.node, p.country)
+    if (p.votes > memberCount / 2) {
+      p.executed = true;
+      _addMember(p.node, p.country);
+    }
+  }
+
+  function createCase(bytes2 registrationState, bytes32 plateHash, uint16 category, uint64 offenceTime) external onlyMember returns (uint256 id) {
     bytes2 offenceState = countryOf[msg.sender];
-    require(offenceState != bytes2(0), "not a member state");
     id = nextId++;
     cases[id] = Case({ offenceState: offenceState, registrationState: registrationState,
                        licenceState: bytes2(0), plateHash: plateHash, 
