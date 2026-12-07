@@ -1690,3 +1690,7 @@
 2026/12/07-14:59:13.478159 140098538456768 [/db_impl/db_impl.cc:934] ------- PERSISTING STATS -------
 2026/12/07-14:59:13.478167 140098538456768 [/db_impl/db_impl.cc:1003] [Pre-GC] In-memory stats history size: 48 bytes, slice count: 0
 2026/12/07-14:59:13.478168 140098538456768 [/db_impl/db_impl.cc:1012] [Post-GC] In-memory stats history size: 48 bytes, slice count: 0
+2026/12/07-15:09:13.478519 140098538456768 [/db_impl/db_impl.cc:934] ------- PERSISTING STATS -------
+2026/12/07-15:09:13.479109 140098538456768 [/db_impl/db_impl.cc:990] Storing 217 stats with timestamp 1796656153 to in-memory stats history
+2026/12/07-15:09:13.479144 140098538456768 [/db_impl/db_impl.cc:1003] [Pre-GC] In-memory stats history size: 10411 bytes, slice count: 1
+2026/12/07-15:09:13.479148 140098538456768 [/db_impl/db_impl.cc:1012] [Post-GC] In-memory stats history size: 10411 bytes, slice count: 1
