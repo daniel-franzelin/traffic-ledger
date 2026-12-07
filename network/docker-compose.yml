@@ -1,0 +1,65 @@
+x-besu: &besu
+  image: hyperledger/besu:latest
+  networks:
+    - besu
+
+services:
+  node1:
+    <<: *besu
+    volumes:
+      - ./networkFiles/genesis.json:/opt/besu/genesis.json:ro
+      - ./Node-1/data:/opt/besu/data
+    command: >
+      --data-path=/opt/besu/data --genesis-file=/opt/besu/genesis.json
+      --rpc-http-enabled --rpc-http-api=ETH,NET,QBFT,WEB3,ADMIN,TXPOOL
+      --host-allowlist=* --rpc-http-cors-origins=all --min-gas-price=0
+    ports: ["8545:8545"]
+    networks: { besu: { ipv4_address: 172.16.239.11 } }
+
+  node2:
+    <<: *besu
+    volumes:
+      - ./networkFiles/genesis.json:/opt/besu/genesis.json:ro
+      - ./Node-2/data:/opt/besu/data
+    command: >
+      --data-path=/opt/besu/data --genesis-file=/opt/besu/genesis.json
+      --rpc-http-enabled --rpc-http-api=ETH,NET,QBFT,WEB3,ADMIN,TXPOOL
+      --host-allowlist=* --rpc-http-cors-origins=all --min-gas-price=0
+      --bootnodes=enode://${BOOTNODE_PUB}@172.16.239.11:30303
+    ports: ["8546:8545"]
+    networks: { besu: { ipv4_address: 172.16.239.12 } }
+    depends_on: [node1]
+
+  node3:
+    <<: *besu
+    volumes:
+      - ./networkFiles/genesis.json:/opt/besu/genesis.json:ro
+      - ./Node-3/data:/opt/besu/data
+    command: >
+      --data-path=/opt/besu/data --genesis-file=/opt/besu/genesis.json
+      --rpc-http-enabled --rpc-http-api=ETH,NET,QBFT,WEB3,ADMIN,TXPOOL
+      --host-allowlist=* --rpc-http-cors-origins=all --min-gas-price=0
+      --bootnodes=enode://${BOOTNODE_PUB}@172.16.239.11:30303
+    ports: ["8547:8545"]
+    networks: { besu: { ipv4_address: 172.16.239.13 } }
+    depends_on: [node1]
+
+  node4:
+    <<: *besu
+    volumes:
+      - ./networkFiles/genesis.json:/opt/besu/genesis.json:ro
+      - ./Node-4/data:/opt/besu/data
+    command: >
+      --data-path=/opt/besu/data --genesis-file=/opt/besu/genesis.json
+      --rpc-http-enabled --rpc-http-api=ETH,NET,QBFT,WEB3,ADMIN,TXPOOL
+      --host-allowlist=* --rpc-http-cors-origins=all --min-gas-price=0
+      --bootnodes=enode://${BOOTNODE_PUB}@172.16.239.11:30303
+    ports: ["8548:8545"]
+    networks: { besu: { ipv4_address: 172.16.239.14 } }
+    depends_on: [node1]
+
+networks:
+  besu:
+    ipam:
+      config:
+        - subnet: 172.16.239.0/24
