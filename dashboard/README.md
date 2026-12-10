@@ -16,7 +16,7 @@ and the contract deployed.
 cd dashboard
 npm install
 # set the contract address (the same value you export as LEDGER for script/demo.sh)
-echo "VITE_LEDGER=0x5FbDB2315678afecb367f032d93F642f64180aa3" > .env
+echo "VITE_LEDGER=0xDc64a140Aa3E981100a9becA4E685f962f0cF6C9" > .env
 npm run dev
 ```
 
@@ -48,15 +48,27 @@ generically (`emitted Name(arg=…)`), unknown statuses as a neutral badge with 
 |---|---|
 | Contract address | `.env` → `VITE_LEDGER` |
 | Node list (URL, operator, state) | `src/config.ts` → `NODES` |
-| Member states (name, known address, flag) | `src/config.ts` → `STATES` |
-| Labels for non-state accounts (e.g. the admin) | `src/config.ts` → `ACCOUNT_LABELS` |
+| Known member addresses (seed for labelling senders) | `src/config.ts` → `STATES` |
+| Country names and flags (all EU states) | `src/countries.ts` → `COUNTRIES` |
+| Labels for non-state accounts (the deployer) | `src/config.ts` → `ACCOUNT_LABELS` |
 | Poll interval, RPC timeout, stall thresholds | `src/config.ts` |
 | National penalty policies | `src/policy.ts` (copied from `authority/authority.ts`) |
 
-Adding a 5th–7th node means adding a line to `NODES` (and to `STATES` for a new country).
-The validator set and quorum come from `qbft_getValidatorsByBlockNumber`. Members come from
-the chain: `countryOf()` for the known addresses plus membership events (`StateRegistered`, and
-any future event whose name looks like add/remove member and carries an address and a country).
+**Adding a 5th–7th node** means adding a line to `NODES` (a commented template for France's
+node5 is already there). Nothing else is configured: the validator set and quorum come from
+`qbft_getValidatorsByBlockNumber`, so the new node shows "not a validator (yet)" until the
+existing validators have voted it in, and then counts as a validator by itself. Votes queued with
+`qbft_proposeValidatorVote` are shown in the chain card while they are pending
+(`qbft_getPendingVotes` on every node). With more than 5 nodes, the chain and replication cards
+stack so the node cards keep their width.
+
+**Members** are replayed from the contract's events, not configured: `StateRegistered` in the
+contract-creation transaction makes a founding member; `MemberProposed` / `Voted` /
+`StateRegistered` in a later transaction is an admission by majority vote. Any future event whose
+name looks like add/remove member and carries an address and a country is applied as well.
+
+**Flags** for all 27 EU states are drawn in CSS (`src/countries.ts`); any other code is shown as
+plain text.
 
 ## What is on the screen
 
@@ -68,7 +80,8 @@ any future event whose name looks like add/remove member and carries an address 
   - *waiting* (no block for 5 s, usually a QBFT round change because the round's proposer is offline)
   - *stalled* (no block for 12 s, or quorum lost)
 
-  It also shows validator count, quorum (⌈2n/3⌉), how many failures the network tolerates and the member states.
+  It also shows validator count, quorum (⌈2n/3⌉), how many failures the network tolerates, and
+  validator votes queued on the nodes.
 - **Replication check:** on every in-sync node, reads the block hash and `nextId()` *at the same
   block height* and compares them ("All 4 nodes agree"). Nodes that are catching up are listed
   separately instead of being reported as disagreeing.
@@ -81,6 +94,15 @@ any future event whose name looks like add/remove member and carries an address 
   the revert reason. The reason is found by replaying the call on the state of the previous block. If
   the node has already pruned that state (Besu keeps the last ~512 blocks), it is replayed on the
   current state and marked "replayed on current state".
+- **Membership:** the member states (founding, or voted in with their proposal number, and
+  "no node yet" for members without a node in `NODES`), and the latest proposals: open ones with
+  "x of n votes, needs y", admitted ones with the vote they passed with. The majority rule is
+  the contract's: `votes * 2 > memberCount`, so a proposal needs ⌊n/2⌋ + 1 votes. Open proposals
+  are measured against today's member count, admitted ones against the count when they passed.
+- **Activity** also tells the membership story: the deployment ("Deployer deployed the ledger
+  contract with 3 founding member states · no special rights afterwards"), "IT joined as founding
+  member", "IT proposed FR as a new member", each vote with its running tally, and
+  "FR admitted by majority vote (proposal 0, 2 of 3 votes)".
 - **National consequences:** points applied per licence state on `NominationAccepted` /
   `KeeperIsDriver` and reversed on `ContestResolved(upheld = true)`, using the same simplified
   policy as `authority/authority.ts`.
@@ -111,14 +133,16 @@ shows the same picture.
 
 ```
 src/
-  config.ts          nodes, states, timeouts, thresholds
+  config.ts          nodes, known member addresses, timeouts, thresholds
+  countries.ts       names and CSS flags of the EU member states
   rpc.ts             viem clients (1.5 s timeout, no retries; batching for history)
   decode.ts          ABI, statuses, event/call decoding, revert reasons, bytes2 → country code
   policy.ts          national penalty policies and their replay over the event history
   network.ts         NetworkMonitor: per-node polling, validators, chain health, consistency
   ledger.ts          LedgerSync: history reconstruction, new blocks, cases, rejected txs
   useDashboard.ts    starts both engines, exposes their snapshots to React
-  components/        Header, NetworkPanel, CasesPanel, FeedPanel, PenaltiesPanel, StateTag, StatusBadge
+  components/        Header, NetworkPanel, CasesPanel, FeedPanel, MembershipPanel, PenaltiesPanel,
+                     StateTag, StatusBadge
 scripts/sync-abi.mjs copies the ABI and the Status enum names from the Foundry build
 ```
 

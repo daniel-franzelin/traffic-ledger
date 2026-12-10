@@ -42,18 +42,27 @@ new_case() {  # new_case <plate> <category>
   echo "$id"
 }
 
-# ---------- setup ----------
-echo -e "\n\e[1;34m== Setup: register member states ==\e[0m"
-for pair in "$IT_ADDR:$IT:IT" "$DE_ADDR:$DE:DE" "$ES_ADDR:$ES:ES"; do
-  IFS=: read -r addr code name <<< "$pair"
-  current=$(cast call "$LEDGER" "countryOf(address)(bytes2)" "$addr" --rpc-url "$ADMIN_RPC")
-  if [[ "$current" == "0x0000" ]]; then
-    send "$ADMIN_KEY" "$ADMIN_RPC" "registerState(address,bytes2)" "$addr" "$code"
-    step "registered $name"
-  else
-    step "$name already registered"
-  fi
-done
+# ---------- setup / governance ----------
+FR_KEY=0x47e179ec197488593b187f80a00eb0da91f1b9d0b13f8733639f19c30a34926a
+FR_ADDR=0x15d34AAf54267DB7D7c367839AAf71A00a2C6A65
+FR=0x4652
+
+echo -e "\n\e[1;34m== Scenario 0: membership by majority vote (no admin) ==\e[0m"
+step "Founding members: $(cast call "$LEDGER" "memberCount()(uint256)" --rpc-url "$ADMIN_RPC")"
+
+if [[ $(cast call "$LEDGER" "countryOf(address)(bytes2)" "$FR_ADDR" --rpc-url "$ADMIN_RPC") == "0x0000" ]]; then
+  pid=$(cast call "$LEDGER" "nextProposalId()(uint256)" --rpc-url "$IT_RPC")
+  send "$IT_KEY" "$IT_RPC" "proposeMember(address,bytes2)" "$FR_ADDR" "$FR"
+  step "IT proposes France as proposal $pid (1 of 3 votes)"
+  echo "    → France member? $(cast call "$LEDGER" "countryOf(address)(bytes2)" "$FR_ADDR" --rpc-url "$DE_RPC")  (0x0000 = no)"; pause
+
+  send "$DE_KEY" "$DE_RPC" "vote(uint256)" "$pid"
+  step "DE votes yes (2 of 3 → majority)"
+  echo "    → France member? $(cast call "$LEDGER" "countryOf(address)(bytes2)" "$FR_ADDR" --rpc-url "$ES_RPC")  (0x4652 = FR)"
+  step "Members now: $(cast call "$LEDGER" "memberCount()(uint256)" --rpc-url "$ES_RPC")"; pause
+else
+  step "France already a member"
+fi
 
 # ---------- scenario 1 ----------
 echo -e "\n\e[1;34m== Scenario 1: rental car (DE plate, caught in IT, Spanish driver) ==\e[0m"

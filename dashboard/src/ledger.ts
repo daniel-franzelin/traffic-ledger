@@ -8,10 +8,25 @@ import { client, errorMessage, maxBig, minBig, range, rpc } from "./rpc";
 
 export type Actor = { address: Address; country: string | null; label: string };
 
+/** Context of a membership event, as it was at that moment in the history. */
+export type MembershipContext = {
+  /** founding: registered by the contract-creation transaction · vote: admitted by a proposal */
+  via?: "founding" | "vote" | "other";
+  proposalId?: bigint;
+  /** proposed country (for Voted entries) */
+  country?: string | null;
+  votes?: number;
+  /** member count when the vote was cast; majority means votes * 2 > memberCount */
+  memberCount?: number;
+};
+
 export type FeedEntry = {
   key: string;
-  /** event: an emitted event · rejected: a reverted transaction · call: a successful tx without events */
-  kind: "event" | "rejected" | "call";
+  /**
+   * event: an emitted event · rejected: a reverted transaction · call: a successful tx without
+   * events · deploy: the transaction that created the ledger contract
+   */
+  kind: "event" | "rejected" | "call" | "deploy";
   name: string;
   args: Record<string, unknown>;
   /** bytes2 arguments decoded to country codes (e.g. licenceState -> "ES") */
@@ -25,7 +40,39 @@ export type FeedEntry = {
   reasonNote?: string;
   /** true if it arrived while the dashboard was running (for the entry animation) */
   live: boolean;
+  membership?: MembershipContext;
 };
+
+export type MemberView = {
+  address: Address;
+  country: string;
+  via: "founding" | "vote" | "other";
+  proposalId?: bigint;
+  joinedAt: number;
+};
+
+export type ProposalView = {
+  id: bigint;
+  node: Address;
+  country: string | null;
+  proposer: { address: Address; country: string | null };
+  voters: { address: Address; country: string | null }[];
+  votes: number;
+  executed: boolean;
+  proposedAt: number;
+  executedAt?: number;
+  /** member count at execution time (the majority was measured against it) */
+  memberCountAtExecution?: number;
+};
+
+export type MembershipSnapshot = {
+  /** members as replayed from the events, in joining order */
+  members: MemberView[];
+  proposals: ProposalView[]; // newest first
+};
+
+/** A proposal passes once votes * 2 > memberCount, so it needs floor(n/2) + 1 votes. */
+export const votesNeeded = (memberCount: number) => Math.floor(memberCount / 2) + 1;
 
 export type CaseView = CaseData & {
   id: bigint;
@@ -46,7 +93,7 @@ export type LedgerSnapshot = {
   lastBlock: bigint | null;
   cases: CaseView[]; // newest first
   feed: FeedEntry[]; // chronological
-  members: { address: Address; country: string }[];
+  membership: MembershipSnapshot;
 };
 
 export const EMPTY_LEDGER: LedgerSnapshot = {
@@ -57,7 +104,7 @@ export const EMPTY_LEDGER: LedgerSnapshot = {
   lastBlock: null,
   cases: [],
   feed: [],
-  members: [],
+  membership: { members: [], proposals: [] },
 };
 
 class NoContract extends Error {}
@@ -79,7 +126,10 @@ export class LedgerSync {
   private error: string | null = null;
   private cases = new Map<bigint, CaseView>();
   private feed: FeedEntry[] = [];
-  private members = new Map<string, string>(); // lowercase address -> country
+  private members = new Map<string, string>(); // lowercase address -> country (for labelling senders)
+  private memberList: MemberView[] = []; // replayed from events
+  private proposals = new Map<bigint, ProposalView>();
+  private membershipDirty = true;
   private countryCache = new Map<string, string | null>(); // countryOf() results for unknown senders
   // Snapshot arrays are rebuilt only when their content changed, so React can skip unchanged panels.
   private casesDirty = true;
@@ -141,7 +191,6 @@ export class LedgerSync {
     const total = this.historyTo - this.historyFrom + 1n;
     const done = this.lastProcessed - this.historyFrom + 1n;
     const prev = this.snapshot;
-    const members = [...this.members].map(([address, c]) => ({ address: address as Address, country: c }));
     this.snapshot = {
       phase: this.phase,
       source: this.source,
@@ -150,9 +199,11 @@ export class LedgerSync {
       lastBlock: this.lastProcessed >= 0n ? this.lastProcessed : null,
       cases: this.casesDirty ? [...this.cases.values()].sort((a, b) => (b.id > a.id ? 1 : -1)) : prev.cases,
       feed: this.feedDirty ? this.feed.slice() : prev.feed,
-      members: JSON.stringify(members) === JSON.stringify(prev.members) ? prev.members : members,
+      membership: this.membershipDirty
+        ? { members: this.memberList.slice(), proposals: [...this.proposals.values()].sort((a, b) => (b.id > a.id ? 1 : -1)) }
+        : prev.membership,
     };
-    this.casesDirty = this.feedDirty = false;
+    this.casesDirty = this.feedDirty = this.membershipDirty = false;
     this.lastEmit = Date.now();
     this.onChange(this.snapshot);
   }
@@ -254,22 +305,36 @@ export class LedgerSync {
     const resolved = await Promise.all(unknown.map((a) => this.countryOf(c, a as Address)));
 
     // Build entries in chain order.
-    type Pending = { order: [bigint, number, number]; entry: Omit<FeedEntry, "actor">; from?: Address };
+    type Pending = { order: [bigint, number, number]; entry: Omit<FeedEntry, "actor">; from?: Address; creation: boolean };
     const pending: Pending[] = [];
+    const creations = new Map<Hex, number>(); // contract-creation tx -> number of members it registered
     for (const l of logs as Log<bigint, number, false>[]) {
       const d = decodeLog(l);
       const tx = txs.get(l.transactionHash!);
+      // Logs of this contract inside a transaction without `to` were emitted by its constructor.
+      const creation = !!tx && tx.to === null;
+      if (creation) creations.set(tx!.hash, (creations.get(tx!.hash) ?? 0) + (MEMBER_ADD.test(d.name) ? 1 : 0));
       pending.push({
         order: [l.blockNumber!, l.transactionIndex ?? 0, l.logIndex ?? 0],
         from: tx?.from,
+        creation,
         entry: this.entry("event", d.name, d.args, l.blockNumber!, times.get(l.blockNumber!) ?? 0, l.transactionHash!, isLive, `${l.transactionHash}:${l.logIndex}`),
+      });
+    }
+    for (const [hash, founders] of creations) {
+      const tx = txs.get(hash)!;
+      pending.push({
+        order: [tx.blockNumber!, tx.transactionIndex ?? 0, -1],
+        from: tx.from,
+        creation: true,
+        entry: this.entry("deploy", "deploy", { founders: BigInt(founders) }, tx.blockNumber!, times.get(tx.blockNumber!) ?? 0, hash, isLive, `${hash}:deploy`),
       });
     }
     silent.forEach((tx, i) => {
       const d = decodeCall(tx.input);
       const rejected = receipts[i].status === "reverted";
       const e = this.entry(rejected ? "rejected" : "call", d.name, d.args, tx.blockNumber!, times.get(tx.blockNumber!) ?? 0, tx.hash, isLive, tx.hash);
-      pending.push({ order: [tx.blockNumber!, tx.transactionIndex ?? 0, -1], from: tx.from, entry: { ...e, ...reasons[i] } });
+      pending.push({ order: [tx.blockNumber!, tx.transactionIndex ?? 0, -1], from: tx.from, creation: false, entry: { ...e, ...reasons[i] } });
     });
     pending.sort((a, b) => cmp(a.order[0], b.order[0]) || a.order[1] - b.order[1] || a.order[2] - b.order[2]);
 
@@ -288,9 +353,8 @@ export class LedgerSync {
     if (fresh.length > 0) this.casesDirty = true;
     unknown.forEach((a, i) => this.countryCache.set(a, resolved[i]));
     for (const p of pending) {
-      const entry: FeedEntry = { ...p.entry, actor: this.actor(p.from) };
+      const entry = this.applyGovernance({ ...p.entry, actor: this.actor(p.from) }, p.creation);
       this.feed.push(entry);
-      this.applyMembership(entry);
       if (entry.caseId !== undefined && entry.kind === "event") {
         const cs = this.cases.get(entry.caseId);
         if (cs) this.cases.set(entry.caseId, { ...cs, updatedAt: entry.time });
@@ -345,15 +409,73 @@ export class LedgerSync {
     return { address: from, country: c, label: c ?? ACCOUNT_LABELS[a] ?? shortHex(from) };
   }
 
-  /** Membership is derived from events: StateRegistered, and any future add/remove-member event. */
-  private applyMembership(e: FeedEntry) {
-    if (e.kind !== "event") return;
+  /**
+   * Replays membership and governance events in chain order, and attaches the context of the
+   * moment (proposal, votes, member count) to the feed entry.
+   *  - StateRegistered from the contract-creation transaction: founding member
+   *  - StateRegistered after a proposal for that address reached its majority: admitted by vote
+   *  - any other event whose name looks like add/remove member and carries an address
+   */
+  private applyGovernance(e: FeedEntry, creation: boolean): FeedEntry {
+    if (e.kind === "deploy") return { ...e, actor: { ...e.actor, country: null, label: "Deployer" } };
+    if (e.kind !== "event") return e;
     const addr = Object.values(e.args).find((v): v is Address => typeof v === "string" && /^0x[0-9a-fA-F]{40}$/.test(v));
-    if (!addr) return;
     const code = Object.values(e.countries).find(Boolean) ?? null;
-    if (MEMBER_REMOVE.test(e.name)) this.members.delete(lower(addr));
-    else if (MEMBER_ADD.test(e.name) && code) this.members.set(lower(addr), code);
-    this.countryCache.delete(lower(addr));
+    const pid = typeof e.args.proposalId === "bigint" ? e.args.proposalId : undefined;
+
+    if (e.name === "MemberProposed" && pid !== undefined && addr) {
+      this.proposals.set(pid, {
+        id: pid,
+        node: addr,
+        country: code,
+        proposer: { address: e.actor.address, country: e.actor.country },
+        voters: [],
+        votes: 0,
+        executed: false,
+        proposedAt: e.time,
+      });
+      this.membershipDirty = true;
+      return { ...e, membership: { proposalId: pid, country: code, memberCount: this.memberList.length } };
+    }
+
+    if (e.name === "Voted" && pid !== undefined) {
+      const known = this.proposals.get(pid);
+      const p: ProposalView = known
+        ? { ...known }
+        : { id: pid, node: "0x0000000000000000000000000000000000000000", country: null, proposer: { address: e.actor.address, country: e.actor.country }, voters: [], votes: 0, executed: false, proposedAt: e.time };
+      p.votes += 1;
+      p.voters = [...p.voters, { address: e.actor.address, country: e.actor.country }];
+      this.proposals.set(pid, p);
+      this.membershipDirty = true;
+      return { ...e, membership: { proposalId: pid, country: p.country, votes: p.votes, memberCount: this.memberList.length } };
+    }
+
+    if (addr && MEMBER_ADD.test(e.name) && code) {
+      const key = lower(addr);
+      const open = [...this.proposals.values()].find((p) => !p.executed && lower(p.node) === key);
+      const memberCount = this.memberList.length; // before this member is added
+      let membership: MembershipContext;
+      if (creation) membership = { via: "founding" };
+      else if (open) {
+        this.proposals.set(open.id, { ...open, executed: true, executedAt: e.time, memberCountAtExecution: memberCount });
+        membership = { via: "vote", proposalId: open.id, votes: open.votes, memberCount };
+      } else membership = { via: "other" };
+      this.memberList = [...this.memberList.filter((m) => lower(m.address) !== key), { address: addr, country: code, via: membership.via!, proposalId: membership.proposalId, joinedAt: e.time }];
+      this.members.set(key, code);
+      this.countryCache.delete(key);
+      this.membershipDirty = true;
+      // The acting party of a registration is the state that joins.
+      return { ...e, actor: { address: addr, country: code, label: code }, membership };
+    }
+
+    if (addr && MEMBER_REMOVE.test(e.name)) {
+      const key = lower(addr);
+      this.memberList = this.memberList.filter((m) => lower(m.address) !== key);
+      this.members.delete(key);
+      this.countryCache.delete(key);
+      this.membershipDirty = true;
+    }
+    return e;
   }
 }
 

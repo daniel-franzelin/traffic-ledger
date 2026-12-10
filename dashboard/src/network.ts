@@ -20,7 +20,29 @@ export type NodeStatus = {
   error?: string;
   /** Validator address derived from the node's public key (admin_nodeInfo). */
   validator?: Address;
+  /**
+   * QBFT validator votes this node has queued (qbft_getPendingVotes): address -> true (add) /
+   * false (remove). They are cast in blocks this node proposes.
+   */
+  pendingVotes?: Record<string, boolean>;
 };
+
+export type ValidatorVote = { address: Address; add: boolean; nodes: string[] };
+
+/** Queued validator votes across all online nodes, grouped by candidate. */
+export function pendingValidatorVotes(n: NetworkSnapshot): ValidatorVote[] {
+  const byKey = new Map<string, ValidatorVote>();
+  for (const node of n.nodes) {
+    if (node.state !== "online") continue;
+    for (const [addr, add] of Object.entries(node.pendingVotes ?? {})) {
+      const key = `${lower(addr)}:${add}`;
+      const v = byKey.get(key) ?? { address: lower(addr) as Address, add, nodes: [] };
+      v.nodes.push(node.config.id);
+      byKey.set(key, v);
+    }
+  }
+  return [...byKey.values()];
+}
 
 export type ConsistencyRow = { id: string; head: bigint; hash?: Hex; nextId?: bigint; error?: string };
 
@@ -149,9 +171,10 @@ export class NetworkMonitor {
     const now = Date.now();
     try {
       const block = await c.getBlock({ blockTag: "latest" });
-      const [peers, validator] = await Promise.all([
+      const [peers, validator, pendingVotes] = await Promise.all([
         rpc<Hex>(c, "net_peerCount").then(Number).catch(() => prev.peers),
         prev.validator ?? nodeValidator(c).catch(() => undefined),
+        rpc<Record<string, boolean>>(c, "qbft_getPendingVotes").catch(() => prev.pendingVotes),
       ]);
       this.nodes[i] = {
         ...prev,
@@ -161,6 +184,7 @@ export class NetworkMonitor {
         hash: block.hash ?? undefined,
         peers,
         validator,
+        pendingVotes,
         lastSeen: now,
         error: undefined,
       };

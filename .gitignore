@@ -18,3 +18,7 @@ docs/
 .env
 .env.*
 !.env.example
+
+network/Node-*/data/*
+!network/Node-*/data/key
+!network/Node-*/data/key.pub

@@ -1,6 +1,7 @@
 // Everything the dashboard needs to know about the network lives here.
 // Adding a 5th–7th node or a new member state means editing these lists only.
 import { isAddress, type Address } from "viem";
+import { COUNTRIES } from "./countries";
 
 export type NodeConfig = {
   id: string;
@@ -9,50 +10,38 @@ export type NodeConfig = {
   operator: string;
   /** Country code of the operating state, if it is a member state. */
   state?: string;
+  /** Short remark under the operator, e.g. the node's role. */
+  note?: string;
 };
 
+// The validator set is NOT configured here: it is read from qbft_getValidatorsByBlockNumber, so a
+// node that is voted in as a QBFT validator shows up as one by itself.
 export const NODES: NodeConfig[] = [
-  { id: "node1", url: "http://localhost:8545", operator: "Admin / deployer" },
+  { id: "node1", url: "http://localhost:8545", operator: "Deployer node", note: "no special rights" },
   { id: "node2", url: "http://localhost:8546", operator: "Italy", state: "IT" },
   { id: "node3", url: "http://localhost:8547", operator: "Germany", state: "DE" },
   { id: "node4", url: "http://localhost:8548", operator: "Spain", state: "ES" },
+  // 5th node for France, once it exists (use the host port from network/docker-compose.yml):
+  // { id: "node5", url: "http://localhost:8549", operator: "France", state: "FR" },
 ];
-
-/** Flag drawn with CSS stripes (emoji flags don't render on Windows). */
-export type Flag = { direction: "vertical" | "horizontal"; colors: string[]; weights?: number[] };
 
 export type StateConfig = {
   code: string;
-  name: string;
-  /** Known member address. Membership itself is read from the chain, this only seeds lookups. */
+  /** Known member address. Membership itself is read from the chain; this only seeds lookups. */
   address?: Address;
-  flag?: Flag;
 };
 
+/** Member states whose addresses are known in advance. Names and flags come from countries.ts. */
 export const STATES: StateConfig[] = [
-  {
-    code: "IT",
-    name: "Italy",
-    address: "0x70997970C51812dc3A010C7d01b50e0d17dc79C8",
-    flag: { direction: "vertical", colors: ["#009246", "#ffffff", "#ce2b37"] },
-  },
-  {
-    code: "DE",
-    name: "Germany",
-    address: "0x3C44CdDdB6a900fa2b585dd299e03d12FA4293BC",
-    flag: { direction: "horizontal", colors: ["#000000", "#dd0000", "#ffce00"] },
-  },
-  {
-    code: "ES",
-    name: "Spain",
-    address: "0x90F79bf6EB2c4f870365E785982E1f101E93b906",
-    flag: { direction: "horizontal", colors: ["#aa151b", "#f1bf00", "#aa151b"], weights: [1, 2, 1] },
-  },
+  { code: "IT", address: "0x70997970C51812dc3A010C7d01b50e0d17dc79C8" },
+  { code: "DE", address: "0x3C44CdDdB6a900fa2b585dd299e03d12FA4293BC" },
+  { code: "ES", address: "0x90F79bf6EB2c4f870365E785982E1f101E93b906" },
+  { code: "FR", address: "0x15d34AAf54267DB7D7c367839AAf71A00a2C6A65" },
 ];
 
 /** Labels for accounts that are not member states (lowercase address -> label). */
 export const ACCOUNT_LABELS: Record<string, string> = {
-  "0xf39fd6e51aad88f6f4ce6ab8827279cfffb92266": "Admin",
+  "0xf39fd6e51aad88f6f4ce6ab8827279cfffb92266": "Deployer",
 };
 
 const rawLedger = (import.meta.env?.VITE_LEDGER ?? "").trim();
@@ -80,4 +69,5 @@ export const SYNC_LAG_BLOCKS = 3n;
 /** Entries kept visible in the activity feed. */
 export const FEED_LIMIT = 150;
 
-export const stateByCode = (code: string | null | undefined) => STATES.find((s) => s.code === code);
+/** Display name of a country code ("FR" -> "France"); the code itself if unknown. */
+export const countryName = (code: string) => COUNTRIES[code]?.name ?? code;

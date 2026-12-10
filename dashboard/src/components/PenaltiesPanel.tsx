@@ -1,13 +1,16 @@
 import { memo } from "react";
-import { STATES } from "../config";
+import { countryName, STATES } from "../config";
 import { clock, plural } from "../format";
-import { POLICY_SUMMARY, type StatePenalties } from "../policy";
+import { POLICY, POLICY_SUMMARY, type StatePenalties } from "../policy";
 import { StateTag } from "./StateTag";
 
 const LINES = 4;
 
 export const PenaltiesPanel = memo(function PenaltiesPanel({ penalties }: { penalties: Map<string, StatePenalties> }) {
-  const codes = [...new Set([...STATES.map((s) => s.code), ...penalties.keys()])];
+  const all = [...new Set([...STATES.map((s) => s.code), ...penalties.keys()])];
+  // A card for every state with a national policy (or penalties); the rest are listed in one line.
+  const codes = all.filter((c) => c in POLICY || (penalties.get(c)?.lines.length ?? 0) > 0);
+  const without = all.filter((c) => !codes.includes(c));
   return (
     <section className="card panel penalties" aria-label="National consequences">
       <div className="panel__head">
@@ -17,7 +20,7 @@ export const PenaltiesPanel = memo(function PenaltiesPanel({ penalties }: { pena
       <div className="panel__body penalties__list">
         {codes.map((code) => {
           const p = penalties.get(code);
-          const name = STATES.find((s) => s.code === code)?.name ?? code;
+          const name = countryName(code);
           return (
             <article key={code} className="penalty">
               <div className="penalty__head">
@@ -55,6 +58,17 @@ export const PenaltiesPanel = memo(function PenaltiesPanel({ penalties }: { pena
             </article>
           );
         })}
+        {without.length > 0 && (
+          <p className="penalty__none muted">
+            No national policy configured for{" "}
+            {without.map((c, i) => (
+              <span key={c}>
+                {i > 0 && ", "}
+                <StateTag code={c} />
+              </span>
+            ))}
+          </p>
+        )}
       </div>
     </section>
   );

@@ -1,21 +1,22 @@
 import { shortHex } from "../decode";
 import { duration, plural } from "../format";
-import type { LedgerSnapshot } from "../ledger";
-import { chainHealth, type NetworkSnapshot, type NodeStatus } from "../network";
+import { chainHealth, pendingValidatorVotes, quorum, type NetworkSnapshot, type NodeStatus } from "../network";
 import { ROUND_TIMEOUT_S, SYNC_LAG_BLOCKS } from "../config";
 import { StateTag } from "./StateTag";
 
-type Props = { network: NetworkSnapshot; ledger: LedgerSnapshot; now: number };
+type Props = { network: NetworkSnapshot; now: number };
 
-export function NetworkPanel({ network, ledger, now }: Props) {
+export function NetworkPanel({ network, now }: Props) {
   return (
-    <section className="network" aria-label="Network">
-      <div className="nodes">
+    // Up to 5 nodes: one row with the chain and replication cards beside them. More: those two
+    // cards stack, so the node cards get the width.
+    <section className={`network${network.nodes.length > 5 ? " network--many" : ""}`} aria-label="Network">
+      <div className="nodes" style={{ "--n": network.nodes.length } as React.CSSProperties}>
         {network.nodes.map((n) => (
           <NodeCard key={n.config.id} node={n} network={network} now={now} />
         ))}
       </div>
-      <ChainCard network={network} ledger={ledger} now={now} />
+      <ChainCard network={network} now={now} />
       <ConsistencyCard network={network} />
     </section>
   );
@@ -39,7 +40,10 @@ function NodeCard({ node, network, now }: { node: NodeStatus; network: NetworkSn
       </div>
       <div className="node__operator">
         {node.config.state ? <StateTag code={node.config.state} size="lg" /> : null}
-        <span>{node.config.operator}</span>
+        <span className="node__name">
+          {node.config.operator}
+          {node.config.note && <span className="node__note">{node.config.note}</span>}
+        </span>
       </div>
       <dl className="node__stats">
         <div>
@@ -51,17 +55,17 @@ function NodeCard({ node, network, now }: { node: NodeStatus; network: NetworkSn
           <dd className="mono">{node.state === "online" && node.peers !== undefined ? node.peers : "—"}</dd>
         </div>
       </dl>
-      <p className="node__foot">
+      <p className="node__foot" title={node.validator ? `validator address ${node.validator}` : undefined}>
         {node.state === "offline" && <>offline for {duration(now - node.since)}</>}
         {node.state === "online" && syncing && <>{behind.toString()} blocks behind, catching up</>}
-        {node.state === "online" && !syncing && (isValidator ? <>validator {shortHex(node.validator!)}</> : node.validator ? <>not a validator</> : <>up for {duration(now - node.since)}</>)}
+        {node.state === "online" && !syncing && (isValidator ? <>✓ QBFT validator</> : node.validator ? <>not a validator (yet)</> : <>up for {duration(now - node.since)}</>)}
         {node.state === "connecting" && <>waiting for first response…</>}
       </p>
     </article>
   );
 }
 
-function ChainCard({ network, ledger, now }: Props) {
+function ChainCard({ network, now }: Props) {
   const h = chainHealth(network, now);
   const since = h.sinceBlock !== null ? duration(h.sinceBlock) : "—";
   const status = {
@@ -100,13 +104,8 @@ function ChainCard({ network, ledger, now }: Props) {
             {h.validators !== null && h.quorum !== null && <span className="muted"> · tolerates {plural(h.validators - h.quorum, "failure")}</span>}
           </dd>
         </div>
-        <div>
-          <dt>Members</dt>
-          <dd className="members">
-            {ledger.members.length ? ledger.members.map((m) => <StateTag key={m.address} code={m.country} />) : "—"}
-          </dd>
-        </div>
       </dl>
+      <ValidatorVotes network={network} />
     </article>
   );
 }
@@ -151,5 +150,31 @@ function ConsistencyCard({ network }: { network: NetworkSnapshot }) {
         </>
       )}
     </article>
+  );
+}
+
+/**
+ * Validator votes queued on the nodes (qbft_proposeValidatorVote). A candidate joins the QBFT
+ * validator set once more than half of the validators have voted for it in their blocks.
+ */
+function ValidatorVotes({ network }: { network: NetworkSnapshot }) {
+  const current = network.validators ?? [];
+  const votes = pendingValidatorVotes(network).filter((v) => v.add !== current.includes(v.address));
+  if (votes.length === 0) return null;
+  const n = current.length;
+  const needed = Math.floor(n / 2) + 1;
+  const nameOf = (a: string) => {
+    const node = network.nodes.find((x) => x.validator === a);
+    return node ? `${node.config.id}${node.config.state ? ` (${node.config.state})` : ""}` : shortHex(a);
+  };
+  return (
+    <div className="validator-votes">
+      {votes.map((v) => (
+        <p key={`${v.address}:${v.add}`}>
+          <span aria-hidden>{v.add ? "+" : "−"}</span> Vote to {v.add ? "add" : "remove"} <strong>{nameOf(v.address)}</strong> as validator:{" "}
+          queued on {v.nodes.join(", ")} <span className="muted">({v.nodes.length} of {n}, needs {needed}; quorum would become {quorum(n + (v.add ? 1 : -1))})</span>
+        </p>
+      ))}
+    </div>
   );
 }

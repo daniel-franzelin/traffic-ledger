@@ -1,6 +1,10 @@
-import { stateByCode } from "../config";
+import { countryName } from "../config";
+import { COUNTRIES, flagBackground } from "../countries";
 
-/** Country code with a small CSS-drawn flag. The code is always written out, never flag-only. */
+/**
+ * Country code with a small CSS-drawn flag. The code is always written out, never flag-only.
+ * Codes without a known flag are shown as plain text.
+ */
 export function StateTag({ code, size = "md", title }: { code: string | null | undefined; size?: "md" | "lg"; title?: string }) {
   if (!code) {
     return (
@@ -10,23 +14,10 @@ export function StateTag({ code, size = "md", title }: { code: string | null | u
       </span>
     );
   }
-  const s = stateByCode(code);
-  const f = s?.flag;
-  let background = "var(--neutral-fill)";
-  if (f) {
-    const weights = f.weights ?? f.colors.map(() => 1);
-    const total = weights.reduce((a, b) => a + b, 0);
-    let acc = 0;
-    const stops = f.colors.map((col, i) => {
-      const start = (acc / total) * 100;
-      acc += weights[i];
-      return `${col} ${start}% ${(acc / total) * 100}%`;
-    });
-    background = `linear-gradient(${f.direction === "vertical" ? "to right" : "to bottom"}, ${stops.join(", ")})`;
-  }
+  const flag = COUNTRIES[code]?.flag;
   return (
-    <span className={`state-tag state-tag--${size}`} title={title ?? s?.name ?? code}>
-      <span className="flag" style={{ background }} aria-hidden />
+    <span className={`state-tag state-tag--${size}`} title={title ?? countryName(code)}>
+      {flag && <span className="flag" style={{ background: flagBackground(flag) }} aria-hidden />}
       <span className="state-tag__code">{code}</span>
     </span>
   );

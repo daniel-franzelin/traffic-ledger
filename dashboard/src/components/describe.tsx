@@ -1,7 +1,7 @@
 import type { ReactNode } from "react";
 import { formatArg } from "../decode";
 import { categoryLabel, date } from "../format";
-import type { FeedEntry } from "../ledger";
+import { votesNeeded, type FeedEntry } from "../ledger";
 import { StateTag } from "./StateTag";
 
 const Case = ({ id }: { id?: bigint }) => (id === undefined ? null : <strong className="case-ref">case {id.toString()}</strong>);
@@ -29,6 +29,15 @@ export function describe(e: FeedEntry): ReactNode {
       </>
     );
   }
+  if (e.kind === "deploy") {
+    const founders = Number(a.founders ?? 0);
+    return (
+      <>
+        deployed the ledger contract{founders > 0 && <> with {founders} founding member states</>}{" "}
+        <span className="muted">· no special rights afterwards</span>
+      </>
+    );
+  }
   if (e.kind === "call") {
     return (
       <>
@@ -38,24 +47,42 @@ export function describe(e: FeedEntry): ReactNode {
     );
   }
   switch (e.name) {
-    case "StateRegistered":
-      return (
-        <>
-          registered <StateTag code={c.country} /> as a member state
-        </>
-      );
-    // Membership voting (in progress in the contract). Falls back to the generic text if the args differ.
+    // The acting state of a registration is the state that joins (set by the ledger engine).
+    case "StateRegistered": {
+      const m = e.membership;
+      if (m?.via === "founding") return <>joined as founding member</>;
+      if (m?.via === "vote")
+        return (
+          <>
+            admitted by majority vote{" "}
+            <span className="muted">
+              (proposal {m.proposalId?.toString()}, {m.votes} of {m.memberCount} votes)
+            </span>
+          </>
+        );
+      return <>joined as a member state</>;
+    }
     case "MemberProposed":
-      if (c.country === undefined) break;
+      if (!e.membership) break;
       return (
         <>
-          proposed <StateTag code={c.country} /> as a new member{" "}
-          {a.proposalId !== undefined && <span className="muted">(proposal {String(a.proposalId)})</span>}
+          proposed <StateTag code={e.membership.country} /> as a new member <span className="muted">(proposal {e.membership.proposalId?.toString()})</span>
         </>
       );
-    case "Voted":
-      if (a.proposalId === undefined) break;
-      return <>voted for proposal {String(a.proposalId)}</>;
+    case "Voted": {
+      const m = e.membership;
+      if (!m || m.votes === undefined || m.memberCount === undefined) break;
+      const needed = votesNeeded(m.memberCount);
+      return (
+        <>
+          voted to admit {m.country ? <StateTag code={m.country} /> : "a new member"}{" "}
+          <span className="muted">
+            (proposal {m.proposalId?.toString()}: {m.votes} of {m.memberCount} votes
+            {m.votes >= needed ? ", majority reached" : `, needs ${needed}`})
+          </span>
+        </>
+      );
+    }
     case "CaseCreated":
       return (
         <>
